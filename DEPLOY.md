@@ -68,6 +68,34 @@ https://render.com/
 
 ## 重要注意
 
+### 啟用參數方案同步
+
+1. 在 Supabase SQL Editor 執行 `sql/backtest_presets.sql` 一次。
+2. 建立專用 PostgreSQL 登入角色，授予 `backtest_presets_app` 群組角色。部署連線請使用這個受限帳號。不要使用資料表擁有者、`postgres` 或可略過 RLS 的帳號。
+
+   ```sql
+   CREATE ROLE backtest_presets_login LOGIN PASSWORD 'REPLACE_WITH_RANDOM_PASSWORD'
+       NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+   GRANT backtest_presets_app TO backtest_presets_login;
+   ```
+
+3. 在 Google Auth Platform 建立 Web OAuth 用戶端，將 App 的完整網址加上 `/oauth2callback` 登錄為授權回呼 URI。
+4. 將下列設定填入 Streamlit Community Cloud 的 App Settings → Secrets。本機則填入 Git 已忽略的 `.streamlit/secrets.toml`。
+
+```toml
+[auth]
+redirect_uri = "https://YOUR-APP.streamlit.app/oauth2callback"
+cookie_secret = "REPLACE_WITH_RANDOM_SECRET"
+client_id = "GOOGLE_CLIENT_ID"
+client_secret = "GOOGLE_CLIENT_SECRET"
+server_metadata_url = "https://accounts.google.com/.well-known/openid-configuration"
+
+[presets]
+dsn = "host=DB_HOST port=5432 dbname=postgres user=APP_LOGIN password=APP_PASSWORD sslmode=require"
+```
+
+可使用 Supabase 的 Session pooler 連線資訊，並將帳號換成專用登入角色對應的 pooler 帳號。App 以 Google 帳號識別碼隔離方案。手機與電腦使用同一帳號時，重新開啟頁面即可取得最新清單。載入後需手動執行回測。尚未配置 Secrets 時，一般回測仍可使用。
+
 - yfinance 需要連線 Yahoo Finance，部署平台必須允許外部網路。
 - 免費平台可能會休眠，第一次打開可能需要等幾十秒。
 - GitHub Pages 不能直接部署 Streamlit，因為 Streamlit 需要 Python server。

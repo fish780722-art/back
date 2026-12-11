@@ -16,6 +16,8 @@ import plotly.graph_objects as go
 import streamlit as st
 import yfinance as yf
 
+from preset_ui import preset_store, render_presets
+
 
 BASE_DIR = Path(__file__).resolve().parent
 YFINANCE_CACHE_DIR = BASE_DIR / ".cache" / "yfinance"
@@ -823,37 +825,69 @@ def main() -> None:
 
     with st.sidebar:
         st.header("回測設定")
-        symbol_query = st.text_input("搜尋標的", value="2330.TW").strip()
+        preset_panel = st.expander("參數方案", expanded=True)
+        with preset_panel:
+            store = preset_store()
+        if settings := st.session_state.pop("preset_to_apply", None):
+            st.session_state.update({key: value for key, value in settings.items() if key != "symbol"})
+            st.session_state["symbol_query"] = settings["symbol"]
+            st.session_state.pop("symbol_choice", None)
+            if settings["range_label"] != "自訂日期":
+                st.session_state.pop("start_date", None)
+                st.session_state.pop("end_date", None)
+            st.session_state.pop("backtest_result", None)
+        st.session_state.setdefault("symbol_query", "2330.TW")
+        symbol_query = st.text_input("搜尋標的", key="symbol_query").strip()
         symbol_options = load_symbol_search_results(symbol_query)
         if symbol_options:
-            option_labels = [format_symbol_option(option) for option in symbol_options]
-            selected_option_label = st.selectbox("選擇標的", options=option_labels)
-            selected_option = symbol_options[option_labels.index(selected_option_label)]
-            symbol = selected_option["symbol"]
+            symbol_options = sorted(symbol_options, key=lambda item: item["symbol"] != symbol_query.upper())
+            if is_symbol_like(symbol_query) and not any(
+                item["symbol"] == symbol_query.upper() for item in symbol_options
+            ):
+                direct = {"symbol": symbol_query.upper()}
+                if settings:
+                    symbol_options.insert(0, direct)
+                else:
+                    symbol_options.append(direct)
+            labels = {item["symbol"]: format_symbol_option(item) for item in symbol_options}
+            if settings:
+                st.session_state["symbol_choice"] = settings["symbol"]
+            symbol = st.selectbox(
+                "選擇標的", options=list(labels), format_func=labels.__getitem__, key="symbol_choice"
+            )
         elif is_symbol_like(symbol_query):
             symbol = symbol_query.upper()
             st.caption("找不到候選清單，將直接使用輸入的代號。")
         else:
             symbol = ""
             st.caption("請輸入更多關鍵字，或改輸入完整 yfinance 代號。")
-        initial_capital = st.number_input("投入資金", min_value=1_000.0, value=1_000_000.0, step=10_000.0)
-        short_window = st.number_input("短均線天數", min_value=2, value=5, step=1)
-        long_window = st.number_input("長均線天數", min_value=3, value=20, step=1)
-        price_adjustment_mode = st.selectbox("價格調整方式", options=PRICE_ADJUSTMENT_MODES, index=0)
+        initial_capital = st.number_input(
+            "投入資金", min_value=1_000.0, value=None if settings else 1_000_000.0,
+            step=10_000.0, key="initial_capital"
+        )
+        short_window = st.number_input(
+            "短均線天數", min_value=2, value=None if settings else 5, step=1, key="short_window"
+        )
+        long_window = st.number_input(
+            "長均線天數", min_value=3, value=None if settings else 20, step=1, key="long_window"
+        )
+        price_adjustment_mode = st.selectbox(
+            "價格調整方式", options=PRICE_ADJUSTMENT_MODES, key="price_adjustment_mode"
+        )
         marker_size = st.number_input("進出場標記大小", min_value=4, max_value=30, value=11, step=1)
-        use_death_cross_exit = st.checkbox("啟用死叉出場", value=True)
-        use_take_profit = st.checkbox("啟用停利出場", value=False)
-        take_profit_pct = (
-            st.number_input("停利百分比 (%)", min_value=0.1, value=10.0, step=0.5) / 100
-            if use_take_profit
-            else 0.0
+        use_death_cross_exit = st.checkbox("啟用死叉出場", value=True, key="use_death_cross_exit")
+        use_take_profit = st.checkbox("啟用停利出場", key="use_take_profit")
+        take_profit = st.number_input(
+            "停利百分比 (%)", min_value=0.1, value=None if settings else 10.0,
+            step=0.5, key="take_profit", disabled=not use_take_profit
         )
-        use_stop_loss = st.checkbox("啟用停損出場", value=False)
-        stop_loss_pct = (
-            st.number_input("停損百分比 (%)", min_value=0.1, value=5.0, step=0.5) / 100
-            if use_stop_loss
-            else 0.0
+        take_profit_pct = take_profit / 100 if use_take_profit and take_profit is not None else 0.0
+        use_stop_loss = st.checkbox("啟用停損出場", key="use_stop_loss")
+        stop_loss = st.number_input(
+            "停損百分比 (%)", min_value=0.1, value=None if settings else 5.0,
+            step=0.5, key="stop_loss", disabled=not use_stop_loss
         )
+        stop_loss_pct = stop_loss / 100 if use_stop_loss and stop_loss is not None else 0.0
         with st.expander("圖表顏色", expanded=False):
             chart_title_color = st.color_picker("圖表標題顏色", value="#111827")
             legend_text_color = st.color_picker("圖例文字顏色", value="#111827")
@@ -863,18 +897,52 @@ def main() -> None:
             long_ma_color = st.color_picker("長均線顏色", value="#ff3333")
             buy_marker_color = st.color_picker("金叉進場顏色", value="#15803d")
             sell_marker_color = st.color_picker("死叉出場顏色", value="#b91c1c")
-        range_label = st.selectbox("交易區間", options=list(QUICK_RANGES.keys()), index=3)
+        st.session_state.setdefault("range_label", "近一年")
+        range_label = st.selectbox("交易區間", options=list(QUICK_RANGES), key="range_label")
 
         default_start, default_end = get_default_date_range(range_label)
         if range_label == "自訂日期":
-            start_date = st.date_input("開始日期", value=default_start)
-            end_date = st.date_input("結束日期", value=default_end)
+            start_date = st.date_input("開始日期", value=None if settings else default_start, key="start_date")
+            end_date = st.date_input("結束日期", value=None if settings else default_end, key="end_date")
         else:
             start_date = default_start
             end_date = default_end
             st.caption(f"目前區間：{start_date} 到 {end_date}")
 
+        valid_settings = (
+            bool(symbol)
+            and initial_capital is not None
+            and short_window is not None
+            and long_window is not None
+            and short_window < long_window
+            and take_profit is not None
+            and stop_loss is not None
+            and start_date is not None
+            and end_date is not None
+            and start_date < end_date
+        )
+        if store is not None:
+            snapshot = {
+                "symbol": symbol,
+                "initial_capital": initial_capital,
+                "short_window": short_window,
+                "long_window": long_window,
+                "price_adjustment_mode": price_adjustment_mode,
+                "range_label": range_label,
+                "use_death_cross_exit": use_death_cross_exit,
+                "use_take_profit": use_take_profit,
+                "take_profit": take_profit,
+                "use_stop_loss": use_stop_loss,
+                "stop_loss": stop_loss,
+            }
+            if range_label == "自訂日期":
+                snapshot.update(start_date=start_date, end_date=end_date)
+            render_presets(preset_panel, store, snapshot, valid_settings)
         run_button = st.button("執行回測", type="primary", use_container_width=True)
+
+    if any(value is None for value in (initial_capital, short_window, long_window, take_profit, stop_loss, start_date, end_date)):
+        st.warning("請填寫完整的回測參數。")
+        return
 
     if short_window >= long_window:
         st.warning("短均線天數必須小於長均線天數。")
